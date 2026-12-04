@@ -3,41 +3,39 @@
 # Usage: bash <(curl -fsSL https://raw.githubusercontent.com/febreze-gamerz/FebrezeSysman/main/install.sh)
 set -Eeuo pipefail
 IFS=$'\n\t'
-VERSION="0.1.0"
+
+VERSION="0.1.1"
 APP_DIR="/etc/sysman/apps"
 UNIT_DIR="/etc/systemd/system"
 INSTALL_PATH="/usr/local/lib/sysman/sysman"
 BIN_PATH="/usr/local/bin/sysman"
-SELF="${BASH_SOURCE[0]}"
+REPO_URL="https://raw.githubusercontent.com/febreze-gamerz/FebrezeSysman/main/install.sh"
+SELF="${BASH_SOURCE[0]:-}"
 NAME="Febreze Sysman"
 
-if [[ "$(basename -- "$0")" != "sysman" || "${SYSMAN_INSTALL_STAGE:-0}" == "1" ]]; then
+if [[ "$(basename -- "${0:-}")" != "sysman" || "${SYSMAN_INSTALL_STAGE:-0}" == "1" ]]; then
     if [[ ! -d /run/systemd/system ]]; then
-        echo "Error: systemd is not running. Sysman requires a systemd-based Linux host."
+        echo "Error: systemd is not running. Sysman requires a systemd-based Linux host." >&2
         exit 1
     fi
     command -v curl >/dev/null 2>&1 || {
-        echo "Error: curl is required by the installer."
+        echo "Error: curl is required by the installer." >&2
         exit 1
     }
 
-    # A process-substitution script (/dev/fd/*) cannot safely copy its own
-    # already-open input stream. Fetch the same release file again instead.
-    make_installer_copy(){
+    make_installer_copy() {
         local destination="$1"
-        if [[ -f "$SELF" && "$SELF" != /dev/fd/* ]]; then
+        if [[ -n "$SELF" && -f "$SELF" && "$SELF" != /dev/fd/* && "$SELF" != /proc/*/fd/* ]]; then
             cp -- "$SELF" "$destination"
         else
-            curl -fsSL \
-              "https://raw.githubusercontent.com/febreze-gamerz/FebrezeSysman/main/install.sh" \
-              -o "$destination"
+            curl -fsSL "$REPO_URL" -o "$destination"
         fi
     }
 
     if [[ $EUID -ne 0 ]]; then
         echo "Installing Sysman requires administrator privileges."
         command -v sudo >/dev/null 2>&1 || {
-            echo "Please install sudo or run this installer as root."
+            echo "Please install sudo or run this installer as root." >&2
             exit 1
         }
         tmp="$(mktemp)"
@@ -78,20 +76,28 @@ if [[ ! -t 1 || "${NO_COLOR:-}" == 1 ]]; then
     BLUE=''; CYAN=''; GREEN=''; YELLOW=''; RED=''; WHITE=''; DIM=''; BOLD=''; RESET=''
 fi
 
-info(){ printf '%b[INFO]%b %s\n' "$CYAN" "$RESET" "$*"; }
-ok(){ printf '%b[ OK ]%b %s\n' "$GREEN" "$RESET" "$*"; }
-warn(){ printf '%b[WARN]%b %s\n' "$YELLOW" "$RESET" "$*" >&2; }
-die(){ printf '%b[FAIL]%b %s\n' "$RED" "$RESET" "$*" >&2; exit 1; }
-pause(){ read -r -p "Press Enter to continue..." _ || true; }
-valid_name(){ [[ "$1" =~ ^[a-zA-Z0-9][a-zA-Z0-9_.@-]{0,62}$ ]]; }
-unit_quote(){
-    printf '%s' "$1" | sed 's/\\\\/\\\\\\\\/g; s/"/\\\\\"/g'
+info()  { printf '%b[INFO]%b %s\n' "$CYAN" "$RESET" "$*"; }
+ok()    { printf '%b[ OK ]%b %s\n' "$GREEN" "$RESET" "$*"; }
+warn()  { printf '%b[WARN]%b %s\n' "$YELLOW" "$RESET" "$*" >&2; }
+die()   { printf '%b[FAIL]%b %s\n' "$RED" "$RESET" "$*" >&2; exit 1; }
+pause() { read -r -p "Press Enter to continue..." _ || true; }
+
+valid_name() { [[ "$1" =~ ^[a-zA-Z0-9][a-zA-Z0-9_.@-]{0,62}$ ]]; }
+
+# Safe pure-Bash escaping for systemd double-quoted values
+unit_quote() {
+    local v="$1"
+    v="${v//\\/\\\\}"
+    v="${v//\"/\\\"}"
+    printf '%s' "$v"
 }
-app_dir(){ printf '%s/%s' "$APP_DIR" "$1"; }
-unit_name(){ printf 'sysman-%s.service' "$1"; }
-unit_path(){ printf '%s/%s' "$UNIT_DIR" "$(unit_name "$1")"; }
-has_app(){ [[ -d "$(app_dir "$1")" && -f "$(unit_path "$1")" ]]; }
-load_meta(){
+
+app_dir()   { printf '%s/%s' "$APP_DIR" "$1"; }
+unit_name() { printf 'sysman-%s.service' "$1"; }
+unit_path() { printf '%s/%s' "$UNIT_DIR" "$(unit_name "$1")"; }
+has_app()   { [[ -d "$(app_dir "$1")" && -f "$(unit_path "$1")" ]]; }
+
+load_meta() {
     local file
     file="$(app_dir "$1")/meta"
     [[ -f "$file" ]] || die "No Sysman metadata found for '$1'."
@@ -99,9 +105,10 @@ load_meta(){
     # shellcheck disable=SC1090
     source "$file"
 }
-daemon_reload(){ systemctl daemon-reload; }
 
-header(){
+daemon_reload() { systemctl daemon-reload; }
+
+header() {
     clear 2>/dev/null || true
     printf '%b╔════════════════════════════════════════════════════════════╗%b\n' "$BLUE" "$RESET"
     printf '%b║%b %-58s %b║%b\n' "$BLUE" "$RESET" "FEBREZE SYSMAN  v$VERSION" "$BLUE" "$RESET"
@@ -109,18 +116,21 @@ header(){
     printf '%b╚════════════════════════════════════════════════════════════╝%b\n\n' "$BLUE" "$RESET"
 }
 
-create_app(){
-    local app command workdir mode user restart boot session dir runner unit meta tmux_bin
+create_app() {
+    local app command workdir mode user restart boot session dir runner unit meta tmux_bin start_now
     echo
     read -r -p "Process name: " app
     valid_name "$app" || die "Invalid name. Use letters, numbers, ., _, @ or -."
-    [[ ! -e "$(unit_path "$app")" ]] || die "A Sysman service named '$app' already exists."
+    [[ ! -e "$(unit_path "$app")" && ! -e "$(app_dir "$app")" ]] || die "A Sysman service named '$app' already exists."
+
     read -r -p "Working directory [$(pwd)]: " workdir
     workdir="${workdir:-$(pwd)}"
     [[ -d "$workdir" ]] || die "Directory does not exist: $workdir"
-    workdir="$(cd "$workdir" && pwd -P)"
+    workdir="$(cd -- "$workdir" && pwd -P)"
+
     read -r -p "Startup command (e.g. node index.js): " command
     [[ -n "$command" ]] || die "Startup command cannot be empty."
+
     echo
     echo "Run mode:"
     echo "  1) Service  - output goes to journalctl"
@@ -128,17 +138,23 @@ create_app(){
     read -r -p "Choose [1/2]: " mode
     case "$mode" in
         1) mode="service" ;;
-        2) mode="console"; command -v tmux >/dev/null 2>&1 || die "tmux is required for console mode. Install tmux and retry." ;;
+        2)
+            mode="console"
+            command -v tmux >/dev/null 2>&1 || die "tmux is required for console mode. Install tmux and retry."
+            ;;
         *) die "Choose 1 or 2." ;;
     esac
+
     local default_user="${SUDO_USER:-root}"
     read -r -p "Run as Linux user [$default_user]: " user
     user="${user:-$default_user}"
     id "$user" >/dev/null 2>&1 || die "Linux user '$user' does not exist."
+
     read -r -p "Restart automatically if it exits? [Y/n]: " restart
     restart="${restart:-Y}"
     read -r -p "Start automatically on boot? [Y/n]: " boot
     boot="${boot:-Y}"
+
     session="sysman-$app"
     tmux_bin="$(command -v tmux 2>/dev/null || true)"
     dir="$(app_dir "$app")"
@@ -160,15 +176,19 @@ cd -- "$WORKDIR"
 if [[ "$MODE" == "service" ]]; then
     exec /bin/bash -lc "$COMMAND"
 fi
-# Keep a foreground supervisor under systemd while tmux owns the interactive pane.
-"$TMUX_BIN" kill-session -t "$SESSION" 2>/dev/null || true
-"$TMUX_BIN" new-session -d -s "$SESSION" -c "$WORKDIR" "/bin/bash -lc $(printf '%q' "$COMMAND")"
-while "$TMUX_BIN" has-session -t "$SESSION" 2>/dev/null; do
+
+# Dedicated tmux server socket (-L sysman) avoids socket mismatch across sudo/root.
+"$TMUX_BIN" -L sysman kill-session -t "$SESSION" 2>/dev/null || true
+"$TMUX_BIN" -L sysman new-session -d -s "$SESSION" -c "$WORKDIR" "/bin/bash -lc $(printf '%q' "$COMMAND")"
+
+# Keep foreground supervisor alive while tmux session runs.
+while "$TMUX_BIN" -L sysman has-session -t "$SESSION" 2>/dev/null; do
     sleep 1
 done
 RUNNER
     } > "$runner"
     chmod 0755 "$runner"
+
     {
         printf 'APP_NAME=%q\n' "$app"
         printf 'APP_USER=%q\n' "$user"
@@ -180,37 +200,56 @@ RUNNER
     chmod 0600 "$meta"
 
     {
-        printf '[Unit]\nDescription=Sysman managed process: %s\nAfter=network.target\n\n' "$app"
-        printf '[Service]\nType=simple\nUser=%s\nWorkingDirectory="%s"\n' "$user" "$(unit_quote "$workdir")"
-        printf 'ExecStart=%s\n' "$runner"
+        printf '[Unit]\n'
+        printf 'Description=Sysman managed process: %s\n' "$app"
+        printf 'After=network-online.target\n'
+        printf 'Wants=network-online.target\n\n'
+        printf '[Service]\n'
+        printf 'Type=simple\n'
+        printf 'User=%s\n' "$user"
+        printf 'WorkingDirectory="%s"\n' "$(unit_quote "$workdir")"
+        printf 'ExecStart="%s"\n' "$(unit_quote "$runner")"
+        printf 'MemoryAccounting=yes\n'
+        printf 'CPUAccounting=yes\n'
         if [[ "$mode" == "console" ]]; then
-            printf 'ExecStop=%s kill-session -t %s\n' "$tmux_bin" "$session"
-            printf 'ExecStopPost=-%s kill-session -t %s\n' "$tmux_bin" "$session"
+            # Send Ctrl+C first for graceful bot shutdown before killing the tmux session.
+            printf 'ExecStop=-%s -L sysman send-keys -t %s C-c\n' "$tmux_bin" "$session"
+            printf 'ExecStop=-/bin/sleep 2\n'
+            printf 'ExecStopPost=-%s -L sysman kill-session -t %s\n' "$tmux_bin" "$session"
         fi
         if [[ "$restart" =~ ^[Yy]$ ]]; then
-            printf 'Restart=always\nRestartSec=5\n'
+            printf 'Restart=always\n'
+            printf 'RestartSec=5\n'
         else
             printf 'Restart=no\n'
         fi
-        printf 'KillMode=control-group\nTimeoutStopSec=30\n\n[Install]\nWantedBy=multi-user.target\n'
+        printf 'KillMode=control-group\n'
+        printf 'TimeoutStopSec=30\n\n'
+        printf '[Install]\n'
+        printf 'WantedBy=multi-user.target\n'
     } > "$unit"
     chmod 0644 "$unit"
+
     daemon_reload
-    if [[ "$boot" =~ ^[Yy]$ ]]; then systemctl enable "$(unit_name "$app")"; fi
+    if [[ "$boot" =~ ^[Yy]$ ]]; then
+        systemctl enable "$(unit_name "$app")" >/dev/null
+    fi
+
     read -r -p "Start '$app' now? [Y/n]: " start_now
     if [[ ! "$start_now" =~ ^[Nn]$ ]]; then
         systemctl start "$(unit_name "$app")"
         ok "Started $app."
     fi
+
     ok "Created $(unit_name "$app") ($mode mode)."
     if [[ "$mode" == "console" ]]; then
-        echo "Attach with: sysman console $app"
+        echo "Attach with: sysman console $app (Detach with Ctrl+B, then D)"
     else
         echo "View logs with: sysman logs $app"
     fi
 }
 
-list_apps(){
+list_apps() {
     printf '%-22s %-12s %-10s %-18s\n' "NAME" "STATUS" "MODE" "USER"
     printf '%-22s %-12s %-10s %-18s\n' "----------------------" "------------" "----------" "------------------"
     local meta app state
@@ -219,41 +258,58 @@ list_apps(){
         app="$(basename "$(dirname "$meta")")"
         load_meta "$app"
         state="$(systemctl is-active "$(unit_name "$app")" 2>/dev/null || true)"
-        [[ "$state" == "active" ]] && state="RUNNING"
-        [[ "$state" == "inactive" ]] && state="STOPPED"
-        [[ "$state" == "failed" ]] && state="FAILED"
-        printf '%-22s %-12s %-10s %-18s\n' "$app" "${state:-UNKNOWN}" "$APP_MODE" "$APP_USER"
+        case "$state" in
+            active)   state="RUNNING" ;;
+            inactive) state="STOPPED" ;;
+            failed)   state="FAILED" ;;
+            *)        state="${state:-UNKNOWN}" ;;
+        esac
+        printf '%-22s %-12s %-10s %-18s\n' "$app" "$state" "$APP_MODE" "$APP_USER"
     done
     shopt -u nullglob
 }
 
-need_app(){ valid_name "${1:-}" || die "Provide a valid process name."; has_app "$1" || die "Unknown Sysman process: $1"; }
+need_app() {
+    valid_name "${1:-}" || die "Provide a valid process name."
+    has_app "$1" || die "Unknown Sysman process: $1"
+}
 
-start_app(){ need_app "${1:-}"; systemctl start "$(unit_name "$1")"; ok "Started $1."; }
-stop_app(){ need_app "${1:-}"; systemctl stop "$(unit_name "$1")"; ok "Stopped $1."; }
-restart_app(){ need_app "${1:-}"; systemctl restart "$(unit_name "$1")"; ok "Restarted $1."; }
-status_app(){ need_app "${1:-}"; systemctl status --no-pager "$(unit_name "$1")"; }
+start_app()   { need_app "${1:-}"; systemctl start "$(unit_name "$1")"; ok "Started $1."; }
+stop_app()    { need_app "${1:-}"; systemctl stop "$(unit_name "$1")"; ok "Stopped $1."; }
+restart_app() { need_app "${1:-}"; systemctl restart "$(unit_name "$1")"; ok "Restarted $1."; }
+status_app()  { need_app "${1:-}"; systemctl status --no-pager "$(unit_name "$1")" || true; }
 
-logs_app(){
+logs_app() {
     need_app "${1:-}"
+    local follow="${2:-}"
     load_meta "$1"
     if [[ "$APP_MODE" == "console" ]]; then
-        runuser -u "$APP_USER" -- tmux capture-pane -p -S - -t "$APP_SESSION" 2>/dev/null || warn "No active console history."
+        if [[ "$follow" == "-f" || "$follow" == "--follow" ]]; then
+            info "Console mode uses tmux. Attaching instead (detach with Ctrl+B, then D)..."
+            console_app "$1"
+        fi
+        runuser -u "$APP_USER" -- tmux -L sysman capture-pane -p -S - -t "$APP_SESSION" 2>/dev/null || warn "No active console history."
     else
-        journalctl -u "$(unit_name "$1")" -n 100 --no-pager
+        if [[ "$follow" == "-f" || "$follow" == "--follow" ]]; then
+            journalctl -u "$(unit_name "$1")" -n 50 -f
+        else
+            journalctl -u "$(unit_name "$1")" -n 100 --no-pager
+        fi
     fi
 }
-console_app(){
+
+console_app() {
     need_app "${1:-}"
     load_meta "$1"
     [[ "$APP_MODE" == "console" ]] || die "'$1' is service mode. Use 'sysman logs $1' instead."
     systemctl is-active --quiet "$(unit_name "$1")" || die "'$1' is not running. Start it first."
     command -v tmux >/dev/null 2>&1 || die "tmux is not installed."
-    exec runuser -u "$APP_USER" -- tmux attach-session -t "$APP_SESSION"
+    exec runuser -u "$APP_USER" -- tmux -L sysman attach-session -t "$APP_SESSION"
 }
-remove_app(){
+
+remove_app() {
     need_app "${1:-}"
-    local app="$1" unit
+    local app="$1" unit confirm
     unit="$(unit_name "$app")"
     read -r -p "Remove '$app' and its systemd unit? This does not delete your application files. [y/N]: " confirm
     [[ "$confirm" =~ ^[Yy]$ ]] || { info "Cancelled."; return; }
@@ -264,7 +320,7 @@ remove_app(){
     ok "Removed Sysman configuration for $app. Application files were kept."
 }
 
-monitor_apps(){
+monitor_apps() {
     printf '%-22s %-12s %-12s %-12s\n' "NAME" "STATE" "MEMORY" "CPU TIME"
     printf '%-22s %-12s %-12s %-12s\n' "----------------------" "------------" "------------" "------------"
     local meta app unit state mem cpu
@@ -277,12 +333,13 @@ monitor_apps(){
         cpu="$(systemctl show "$unit" -p CPUUsageNSec --value 2>/dev/null || true)"
         [[ "$mem" =~ ^[0-9]+$ ]] && mem="$((mem / 1024 / 1024)) MiB" || mem="-"
         [[ "$cpu" =~ ^[0-9]+$ ]] && cpu="$((cpu / 1000000000))s" || cpu="-"
-        printf '%-22s %-12s %-12s %-12s\n' "$app" "$state" "$mem" "$cpu"
+        printf '%-22s %-12s %-12s %-12s\n' "$app" "${state:-unknown}" "$mem" "$cpu"
     done
     shopt -u nullglob
 }
 
-dashboard(){
+dashboard() {
+    local choice app
     while true; do
         header
         echo "  MANAGED PROCESSES"
@@ -319,16 +376,16 @@ dashboard(){
 
 mkdir -p "$APP_DIR"
 case "${1:-}" in
-    create) create_app ;;
-    list|ls) list_apps ;;
-    start) start_app "${2:-}" ;;
-    stop) stop_app "${2:-}" ;;
-    restart) restart_app "${2:-}" ;;
-    status) status_app "${2:-}" ;;
-    logs) logs_app "${2:-}" ;;
-    console|attach) console_app "${2:-}" ;;
-    monitor) monitor_apps ;;
-    remove|delete) remove_app "${2:-}" ;;
+    create)          create_app ;;
+    list|ls)         list_apps ;;
+    start)           start_app "${2:-}" ;;
+    stop)            stop_app "${2:-}" ;;
+    restart)         restart_app "${2:-}" ;;
+    status)          status_app "${2:-}" ;;
+    logs)            logs_app "${2:-}" "${3:-}" ;;
+    console|attach)  console_app "${2:-}" ;;
+    monitor)         monitor_apps ;;
+    remove|delete)   remove_app "${2:-}" ;;
     help|-h|--help)
         cat <<HELP
 Febreze Sysman $VERSION
@@ -340,12 +397,12 @@ Usage: sysman [command] [name]
   stop NAME          Stop a process
   restart NAME       Restart a process
   status NAME        Show systemd status
-  logs NAME          Show recent logs / console history
+  logs NAME [-f]     Show recent logs (-f to follow live)
   console NAME       Attach to tmux console mode
   monitor            Show resource usage
   remove NAME        Remove Sysman configuration (keeps app files)
 HELP
         ;;
     "") dashboard ;;
-    *) die "Unknown command '$1'. Run 'sysman help'." ;;
+    *)  die "Unknown command '$1'. Run 'sysman help'." ;;
 esac
